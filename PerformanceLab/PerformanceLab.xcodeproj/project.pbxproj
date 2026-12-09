@@ -1,0 +1,90 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 60;
+    objects = {
+
+/* Begin PBXBuildFile section */
+        000000000000000000000016 = { isa = PBXBuildFile; productRef = 00000000000000000000000B; };
+        000000000000000000000025 = { isa = PBXBuildFile; fileRef = 000000000000000000000011; };
+        000000000000000000000026 = { isa = PBXBuildFile; fileRef = 000000000000000000000012; };
+        000000000000000000000027 = { isa = PBXBuildFile; fileRef = 000000000000000000000013; };
+        000000000000000000000028 = { isa = PBXBuildFile; fileRef = 000000000000000000000014; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+        00000000000000000000000E = { isa = PBXContainerItemProxy; containerPortal = 000000000000000000000001; proxyType = 1; remoteGlobalIDString = 000000000000000000000006; remoteInfo = PerformanceLab; };
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+        00000000000000000000000F = { isa = PBXFileReference; explicitFileType = wrapper.application; path = PerformanceLab.app; sourceTree = BUILT_PRODUCTS_DIR; };
+        000000000000000000000010 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = PerformanceLabUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        000000000000000000000011 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+        000000000000000000000012 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabHome.swift; sourceTree = "<group>"; };
+        000000000000000000000013 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionDemo.swift; sourceTree = "<group>"; };
+        000000000000000000000014 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerformanceLabUITests.swift; sourceTree = "<group>"; };
+        000000000000000000000015 = { isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+        000000000000000000000018 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (000000000000000000000016, ); runOnlyForDeploymentPostprocessing = 0; };
+        00000000000000000000001B = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+        000000000000000000000002 = { isa = PBXGroup; children = (000000000000000000000003, 000000000000000000000004, 000000000000000000000005, );  sourceTree = "<group>"; };
+        000000000000000000000003 = { isa = PBXGroup; children = (000000000000000000000011, 000000000000000000000012, 000000000000000000000013, 000000000000000000000015, ); path = PerformanceLab; sourceTree = "<group>"; };
+        000000000000000000000004 = { isa = PBXGroup; children = (000000000000000000000014, ); path = PerformanceLabUITests; sourceTree = "<group>"; };
+        000000000000000000000005 = { isa = PBXGroup; children = (00000000000000000000000F, 000000000000000000000010, ); name = Products; sourceTree = "<group>"; };
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+        000000000000000000000006 = { isa = PBXNativeTarget; buildConfigurationList = 000000000000000000000009; buildPhases = (000000000000000000000017, 000000000000000000000018, 000000000000000000000019, ); buildRules = (); dependencies = (); name = PerformanceLab; packageProductDependencies = (00000000000000000000000B, ); productName = PerformanceLab; productReference = 00000000000000000000000F; productType = "com.apple.product-type.application"; };
+        000000000000000000000007 = { isa = PBXNativeTarget; buildConfigurationList = 00000000000000000000000A; buildPhases = (00000000000000000000001A, 00000000000000000000001B, 00000000000000000000001C, ); buildRules = (); dependencies = (00000000000000000000000D, ); name = PerformanceLabUITests; productName = PerformanceLabUITests; productReference = 000000000000000000000010; productType = "com.apple.product-type.bundle.ui-testing"; };
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+        000000000000000000000001 = { isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = 1; LastSwiftUpdateCheck = 2710; LastUpgradeCheck = 2710; TargetAttributes = { 000000000000000000000007 = { TestTargetID = 000000000000000000000006; }; }; };
+        buildConfigurationList = 000000000000000000000008; compatibilityVersion = "Xcode 15.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = 000000000000000000000002; packageReferences = (00000000000000000000000C, ); productRefGroup = 000000000000000000000005; projectDirPath = ""; projectRoot = ""; targets = (000000000000000000000006, 000000000000000000000007, ); };
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+        000000000000000000000019 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        00000000000000000000001C = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+        000000000000000000000017 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (000000000000000000000025, 000000000000000000000026, 000000000000000000000027, ); runOnlyForDeploymentPostprocessing = 0; };
+        00000000000000000000001A = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (000000000000000000000028, ); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+        00000000000000000000000D = { isa = PBXTargetDependency; target = 000000000000000000000006; targetProxy = 00000000000000000000000E; };
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+        000000000000000000000032 = { isa = XCBuildConfiguration; buildSettings = { CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SDKROOT = iphoneos; SWIFT_VERSION = 6.0; TARGETED_DEVICE_FAMILY = "1,2"; DEBUG_INFORMATION_FORMAT = dwarf; ENABLE_TESTABILITY = YES; ONLY_ACTIVE_ARCH = YES; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; }; name = Debug; };
+        000000000000000000000033 = { isa = XCBuildConfiguration; buildSettings = { CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SDKROOT = iphoneos; SWIFT_VERSION = 6.0; TARGETED_DEVICE_FAMILY = "1,2"; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; SWIFT_COMPILATION_MODE = wholemodule; }; name = Release; };
+        000000000000000000000034 = { isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = PerformanceLab/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = com.performancehud.PerformanceLab; PRODUCT_NAME = "$(TARGET_NAME)"; }; name = Debug; };
+        000000000000000000000035 = { isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = PerformanceLab/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = com.performancehud.PerformanceLab; PRODUCT_NAME = "$(TARGET_NAME)"; }; name = Release; };
+        000000000000000000000036 = { isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.0; PRODUCT_BUNDLE_IDENTIFIER = com.performancehud.PerformanceLabUITests; PRODUCT_NAME = "$(TARGET_NAME)"; TEST_TARGET_NAME = PerformanceLab; }; name = Debug; };
+        000000000000000000000037 = { isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.0; PRODUCT_BUNDLE_IDENTIFIER = com.performancehud.PerformanceLabUITests; PRODUCT_NAME = "$(TARGET_NAME)"; TEST_TARGET_NAME = PerformanceLab; }; name = Release; };
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+        000000000000000000000008 = { isa = XCConfigurationList; buildConfigurations = (000000000000000000000032, 000000000000000000000033, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        000000000000000000000009 = { isa = XCConfigurationList; buildConfigurations = (000000000000000000000034, 000000000000000000000035, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        00000000000000000000000A = { isa = XCConfigurationList; buildConfigurations = (000000000000000000000036, 000000000000000000000037, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+        00000000000000000000000C = { isa = XCLocalSwiftPackageReference; relativePath = ".."; };
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+        00000000000000000000000B = { isa = XCSwiftPackageProductDependency; package = 00000000000000000000000C; productName = PerformanceHUD; };
+/* End XCSwiftPackageProductDependency section */
+    };
+    rootObject = 000000000000000000000001;
+}
