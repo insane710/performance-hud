@@ -199,5 +199,25 @@ final class MetricsAggregatorTests: XCTestCase {
         XCTAssertEqual(FrameHealth(achievement: 0.799), .orange)
         XCTAssertEqual(FrameHealth(achievement: 0.60), .orange)
         XCTAssertEqual(FrameHealth(achievement: 0.599), .red)
+        XCTAssertEqual(FrameHealth(missedFrames: -1), .green)
+        XCTAssertEqual(FrameHealth(missedFrames: 0), .green)
+        XCTAssertEqual(FrameHealth(missedFrames: 1), .yellow)
+        XCTAssertEqual(FrameHealth(missedFrames: 2), .orange)
+        XCTAssertEqual(FrameHealth(missedFrames: 3), .red)
+    }
+
+    func testGraphGradesIntervalsByMissedFramesAt120Hz() {
+        let period = 1.0 / 120
+        func health(forIntervalOf frames: Double) -> FrameHealth? {
+            var aggregator = MetricsAggregator()
+            aggregator.record(at: 0, scheduledInterval: period)
+            aggregator.record(at: frames * period, scheduledInterval: period)
+            return aggregator.snapshot(maximumRefreshRate: 120).graph.last??.health
+        }
+        // A callback running a few milliseconds late is not a missed frame.
+        XCTAssertEqual(health(forIntervalOf: 1.4), .green)
+        XCTAssertEqual(health(forIntervalOf: 2), .yellow)
+        XCTAssertEqual(health(forIntervalOf: 3), .orange)
+        XCTAssertEqual(health(forIntervalOf: 4), .red)
     }
 }

@@ -56,7 +56,9 @@ Drag the HUD header to move it and tap the chevron to collapse or expand it. Sam
 
 ## Make the case for a scroll fix
 
-Open the affected screen, tap **Summary → Start check**, and scroll as you normally would for ten seconds. While the check runs, the HUD shrinks to a circle with the live callback FPS, using the same colors as Details, the seconds left, and a progress ring. Tap it to open the controls. When the check ends, the summary expands and keeps the number of pauses, the longest one, and the hitch figure on screen. **Copy result** puts them on the clipboard. **Hitch** is how many milliseconds per second callbacks ran behind schedule: 200 ms of total lateness in a ten-second run reads 20 ms/s. Use it to compare runs of the same gesture. It comes from callback timing, so despite the name it is not the hitch time ratio of presented frames that Instruments reports, and the two will not match.
+Open the affected screen, tap **Summary → Start check**, and scroll as you normally would. The check collects ten seconds of scrolling: only callbacks during a drag or deceleration count, so tapping Start, loading, and idle time do not. While the check runs, the HUD shrinks to a circle with the live callback FPS, using the same colors as Details, the seconds of scrolling left, and a progress ring. Tap it to open the controls. If you scroll for less than half the time within 30 seconds, the check ends with **Too little data**. When the check ends, the summary expands and keeps the number of pauses, the longest one, and the hitch figure on screen. **Hitch** is how many milliseconds per second callbacks ran behind schedule: 200 ms of total lateness over ten seconds of scrolling reads 20 ms/s. Use it to compare runs of the same gesture. It comes from callback timing, so despite the name it is not the hitch time ratio of presented frames that Instruments reports, and the two will not match exactly. See [Compare with Instruments](#compare-with-instruments).
+
+An orange line under the evidence flags conditions that make a run hard to compare: a fair, serious, or critical thermal state, Low Power Mode (which caps ProMotion displays at 60 Hz), or an attached debugger. Each is the worst seen during the check.
 
 | Result | How to use it |
 | --- | --- |
@@ -64,23 +66,54 @@ Open the affected screen, tap **Summary → Start check**, and scroll as you nor
 | **Occasional pauses** (yellow) | One or two shorter pauses below the thresholds for uneven scrolling. Repeat the same gesture to see if it recurs. |
 | **Mostly steady** (green) | The check found no qualifying pauses or sustained callback slowdown. |
 
-Tap **Details** to return to the callback metrics. The check samples the whole window while you scroll, so use one screen and gesture per run. The summary is a prioritization signal based on callback pauses. See [measurement rules](docs/DESIGN.md#scroll-check).
+The summary also says how many pauses a main-thread stall explains, for example **Main-thread stalls: 2 of 3**. The HUD times every main run-loop pass while it is shown, and a pause counts as explained when one busy period covers at least half of it. A pause with no stall happened while the main thread kept up, so look at rendering or GPU work instead. **Copy result** lists each pause, longest first, with the stall behind it and, when [stack capture](#find-what-blocked-the-main-thread) is on, the innermost frame from your app.
+
+**Copy result** puts the summary on the clipboard with more detail for a bug report:
+
+- the screens the check ran on, from `PerformanceHUD.shared.screenName` or the top view controller's class name
+- the settings, and pause counts by length: under 50, 50–149, 150–249, 250–499, and 500 ms or more
+- each pause, longest first, with the stall behind it, or a note when one busy period with no sleep was behind several pauses
+- with stack capture on, the innermost app frame for each stall, plus each image's UUID and load address for `atos`
+- a versioned JSON line with the same numbers, for comparing runs
+
+Tap **Details** to return to the callback metrics. Use one screen and gesture per run. The summary is a prioritization signal based on callback pauses. See [measurement rules](docs/DESIGN.md#scroll-check).
+
+### Settings
+
+Thresholds live in `PerformanceHUD.shared.scrollCheckSettings` and apply to the next check:
+
+```swift
+var settings = ScrollCheckSettings.standard
+settings.duration = 20                 // seconds of scrolling, 1 to 60
+settings.countsOnlyScrolling = false   // count wall-clock time instead
+PerformanceHUD.shared.scrollCheckSettings = settings
+
+// Count a pause only when a gap is 33 ms longer than the expected frame.
+PerformanceHUD.shared.scrollCheckSettings = .lenient
+```
+
+The pause rule (`pauseMinimumInterval`, `pauseMinimumPeriods`, `pauseMinimumLateness`) and the uneven rules (`unevenPauseCount`, `unevenLongestPause`, `unevenLateMillisecondsPerSecond`, `unevenCallbackAchievement`) can be set individually. A gap shorter than 1.5 scheduled frames never counts as a pause.
+
+### Compare with Instruments
+
+While a check runs, the HUD writes signposts under subsystem `PerformanceHUD`, category `ScrollCheck`: an interval for the check, an animation interval for each stretch of scrolling, and an event for each pause and each main-thread stall. Record with the Animation Hitches template and the signposts show alongside the hitches Instruments detects, so you can see which HUD pauses were real presentation hitches. `HitchCalibrationUITests` in PerformanceLab does the same comparison automatically with `XCTHitchMetric`. That metric reports nothing on the simulator, so run it on a device.
 
 ## Find what blocked the main thread
 
-Hang stack capture is off by default. Turn it on in debug or internal builds:
+Stack capture is off by default. Turn it on in debug or internal builds:
 
 ```swift
-PerformanceHUD.shared.capturesHangStacks = true
+PerformanceHUD.shared.capturesStallStacks = true
+PerformanceHUD.shared.stallStackThreshold = 0.075 // the default, in seconds
 ```
 
-When the main thread stops responding for about 250 ms or more while the HUD is shown, Details adds a **Last hang · Copy stack** button, which puts the stack on the clipboard. The stack is also logged under subsystem `PerformanceHUD`, category `Hangs`. Read it in the Xcode console, or from a booted simulator, with Swift names demangled:
+When one main run-loop pass stays busy for the threshold or longer while the HUD is shown, the HUD reads the main thread's stack while the stall is still running. Details then shows **Stall 180 ms · Copy stack**, which puts the stack on the clipboard, and the scroll check's copied result names the app frame behind each pause. The stack is also logged under subsystem `PerformanceHUD`, category `Stalls`. Read it in the Xcode console, or from a booted simulator, with Swift names demangled:
 
 ```sh
 xcrun simctl spawn booted log show --predicate 'subsystem == "PerformanceHUD"' --last 5m | xcrun swift-demangle
 ```
 
-Shorter stutters are not captured. Capture briefly suspends the main thread, works on arm64 only, and stops while the HUD is hidden or its scene is inactive. See [hang capture rules](docs/DESIGN.md#hang-stacks).
+The default of 75 ms catches most scroll hitches. The stack is read up to 10 ms after the threshold, so a stall must run a little longer than that to get one, and thresholds below 33 ms are raised to 33 ms. Capture briefly suspends the main thread, works on arm64 only, and stops while the HUD is hidden or its scene is inactive. Stall timing without stacks always runs while the HUD samples. See [stall rules](docs/DESIGN.md#main-thread-stalls).
 
 ## Reading the overlay
 
@@ -90,12 +123,12 @@ Shorter stutters are not captured. Capture briefly suspends the main thread, wor
 | Hz beside “callback” | Latest schedule reported by the link. Reads “60 of 120 Hz” when it differs from the screen's maximum refresh capability. |
 | FPS color | Share of expected callbacks delivered over the rate window. Green ≥95%, yellow ≥80%, orange ≥60%, red below 60%. |
 | Worst / Hitch | The longest callback gap, and late callback milliseconds per second, over the last ten seconds. The line turns red for 2.5 seconds after a severe gap. |
-| Graph | The worst gap per quarter-second across ten seconds, capped visually at 100 ms. |
+| Graph | The worst gap per quarter-second across ten seconds, capped visually at 100 ms. A bar is colored by the most refreshes any gap in it missed: none green, one yellow, two orange, three or more red. |
 
 These metrics describe main-thread callback delivery. Actual rendered FPS, GPU presentation, and rendered frame drops require other instrumentation. PerformanceHUD leaves the system's preferred frame-rate settings alone. See [measurement semantics](docs/DESIGN.md) and Apple's [ProMotion guidance](https://developer.apple.com/documentation/quartzcore/optimizing-iphone-and-ipad-apps-to-support-promotion-displays).
 
 ## PerformanceLab
 
-Open [PerformanceLab.xcodeproj](PerformanceLab/PerformanceLab.xcodeproj), select the **PerformanceLab** scheme and an iOS simulator or signed device, then run. The **Lab** tab has UIKit and SwiftUI scrolling, modal presentation, HUD controls, and configurable one-time or repeating 16, 33, 50, 100, 250, and 500 ms stalls. Turn on **Capture Hang Stacks** and use the 500 ms stall to try hang capture. Switch to **Feed** for full-height paging through synthetic clips. A repeating stall stays active when you change screens and stops when the app leaves the foreground.
+Open [PerformanceLab.xcodeproj](PerformanceLab/PerformanceLab.xcodeproj), select the **PerformanceLab** scheme and an iOS simulator or signed device, then run. The **Lab** tab has UIKit and SwiftUI scrolling, modal presentation, HUD controls, and configurable one-time or repeating 16, 33, 50, 100, 250, and 500 ms stalls. Turn on **Capture Stall Stacks** and use the 100 ms or 500 ms stall to try stack capture. Switch to **Feed** for full-height paging through synthetic clips. A repeating stall stays active when you change screens and stops when the app leaves the foreground.
 
 Run `swift test` for the deterministic measurement tests. See [validation](docs/VALIDATION.md) for Xcode commands and device checks.

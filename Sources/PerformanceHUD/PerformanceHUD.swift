@@ -10,20 +10,42 @@ public final class PerformanceHUD: NSObject {
     private weak var scene: UIWindowScene?
     private var window: HUDWindow?
     private var monitor: FrameMonitor?
-    private var watchdog: HangWatchdog?
+    private var stallMonitor: StallMonitor?
 
-    /// Records the main thread's call stack when it stops responding for 250 ms or more, and
-    /// writes it to the log (subsystem `PerformanceHUD`, category `Hangs`). Off by default because
-    /// capture briefly suspends the main thread. Use it in debug and internal builds.
-    public var capturesHangStacks = false {
+    /// Records the main thread's call stack when it stays busy for `stallStackThreshold` or
+    /// longer, and writes it to the log (subsystem `PerformanceHUD`, category `Stalls`). The scroll
+    /// check's copied result names the app frame behind each pause it can explain. Off by default
+    /// because capture briefly suspends the main thread. Use it in debug and internal builds.
+    public var capturesStallStacks = false {
         didSet {
-            if capturesHangStacks, scene?.activationState == .foregroundActive {
-                startHangCapture()
-            } else if !capturesHangStacks {
-                stopHangCapture()
-                (window?.rootViewController as? HUDViewController)?.clearHang()
+            stallMonitor?.setCaptureThreshold(stackCaptureThreshold)
+            if !capturesStallStacks {
+                (window?.rootViewController as? HUDViewController)?.clearStall()
             }
         }
+    }
+
+    /// How long the main thread must stay busy before its stack is captured, in seconds. Values
+    /// below 0.033 are raised to 0.033. Defaults to 0.075, short enough for most scroll hitches.
+    /// The stack is read up to 10 ms after the threshold, so a stall must last a little longer
+    /// than this to get one.
+    public var stallStackThreshold: TimeInterval = 0.075 {
+        didSet { stallMonitor?.setCaptureThreshold(stackCaptureThreshold) }
+    }
+
+    /// Thresholds for the Summary scroll check. Changes apply to the next check.
+    public var scrollCheckSettings = ScrollCheckSettings.standard {
+        didSet { controller?.plannedCheckDuration = scrollCheckSettings.clampedDuration }
+    }
+
+    private var controller: HUDViewController? { window?.rootViewController as? HUDViewController }
+
+    /// A name for the screen being measured, included in scroll check results. When `nil`, the
+    /// HUD names the top view controller in the scene, such as `FeedViewController`.
+    public var screenName: String?
+
+    private var stackCaptureThreshold: Double? {
+        capturesStallStacks ? max(stallStackThreshold, StallMonitor.minimumCaptureThreshold) : nil
     }
 
     private override init() {
@@ -36,14 +58,18 @@ public final class PerformanceHUD: NSObject {
         hide()
 
         let controller = HUDViewController()
-        let monitor = FrameMonitor(scene: windowScene) { [weak controller] metrics, scrollCheck in
+        controller.plannedCheckDuration = scrollCheckSettings.clampedDuration
+        let monitor = FrameMonitor(scene: windowScene, screenName: { [weak self] in
+            self?.currentScreenName()
+        }) { [weak controller] metrics, scrollCheck in
             controller?.update(metrics, scrollCheck: scrollCheck)
         }
         controller.onGraphVisibilityChange = { [weak monitor] isVisible in
             monitor?.setGraphVisible(isVisible)
         }
-        controller.onScrollCheckAction = { [weak monitor] in
-            monitor?.toggleScrollCheck()
+        controller.onScrollCheckAction = { [weak self, weak monitor] in
+            guard let self else { return }
+            monitor?.toggleScrollCheck(settings: scrollCheckSettings)
         }
 
         let hudWindow = HUDWindow(windowScene: windowScene)
@@ -72,7 +98,7 @@ public final class PerformanceHUD: NSObject {
     public func hide() {
         NotificationCenter.default.removeObserver(self)
         window?.isHidden = true
-        stopHangCapture()
+        stopStallMonitor()
         monitor?.stop()
         window = nil
         monitor = nil
@@ -82,44 +108,66 @@ public final class PerformanceHUD: NSObject {
     /// Clears the callback baseline, rolling history, and retained hitch indicator.
     public func resetMetrics() {
         monitor?.reset()
-        (window?.rootViewController as? HUDViewController)?.clearHang()
+        (window?.rootViewController as? HUDViewController)?.clearStall()
     }
 
     @objc private func sceneDidActivate() {
         monitor?.start()
-        if capturesHangStacks { startHangCapture() }
+        startStallMonitor()
     }
 
     @objc private func sceneDidPause() {
-        stopHangCapture()
+        stopStallMonitor()
         monitor?.stop()
     }
 
     @objc private func sceneDidDisconnect() { hide() }
 
-    private func startHangCapture() {
-        guard watchdog == nil, window != nil else { return }
-        let watchdog = HangWatchdog { [weak self] duration, stack in
-            self?.report(hang: duration, stack: stack)
+    private func currentScreenName() -> String? {
+        if let screenName { return screenName }
+        let windows = scene?.windows.filter { !($0 is HUDWindow) && !$0.isHidden } ?? []
+        var controller = (windows.first(where: \.isKeyWindow) ?? windows.last)?.rootViewController
+        while let child = controller.flatMap(Self.visibleChild) { controller = child }
+        // Drop generic arguments, which are long for SwiftUI hosting controllers.
+        return controller.map { String(describing: type(of: $0)).prefix { $0 != "<" } }.map(String.init)
+    }
+
+    private static func visibleChild(of controller: UIViewController) -> UIViewController? {
+        if let presented = controller.presentedViewController, !presented.isBeingDismissed { return presented }
+        if let navigation = controller as? UINavigationController { return navigation.topViewController }
+        if let tabs = controller as? UITabBarController { return tabs.selectedViewController }
+        return nil
+    }
+
+    /// Stall timing always runs while sampling so the scroll check can match pauses to stalls.
+    /// Only stack capture is opt-in.
+    private func startStallMonitor() {
+        guard stallMonitor == nil, window != nil else { return }
+        let stallMonitor = StallMonitor { [weak self] stall in
+            self?.handle(stall)
         }
-        self.watchdog = watchdog
-        watchdog.start()
+        stallMonitor.setCaptureThreshold(stackCaptureThreshold)
+        self.stallMonitor = stallMonitor
+        stallMonitor.start()
     }
 
-    private func stopHangCapture() {
-        watchdog?.stop()
-        watchdog = nil
+    private func stopStallMonitor() {
+        stallMonitor?.stop()
+        stallMonitor = nil
     }
 
-    private func report(hang duration: Double, stack: [UInt]) {
-        let milliseconds = Int((duration * 1_000).rounded())
-        // The duration goes to the log and clipboard only. It starts at the watchdog's ping, so on
-        // screen it would disagree with the callback gap shown beside it.
-        (window?.rootViewController as? HUDViewController)?.showHang(milliseconds: milliseconds, stack: stack)
+    private func handle(_ stall: MainThreadStall) {
+        monitor?.recordStall(stall)
+        Signposts.stall(stall)
+        guard let threshold = stackCaptureThreshold, stall.duration >= threshold else { return }
+        let milliseconds = Int((stall.duration * 1_000).rounded())
+        (window?.rootViewController as? HUDViewController)?.showStall(milliseconds: milliseconds, stack: stall.stack)
+        guard !stall.stack.isEmpty else { return }
         // Symbol lookup stays off the main thread so reporting does not add to the delay.
+        let stack = stall.stack
         DispatchQueue.global(qos: .utility).async {
-            let logger = Logger(subsystem: "PerformanceHUD", category: "Hangs")
-            logger.warning("Main thread hung for at least \(milliseconds) ms")
+            let logger = Logger(subsystem: "PerformanceHUD", category: "Stalls")
+            logger.warning("Main thread busy for \(milliseconds) ms")
             for line in ThreadBacktrace.describe(stack) {
                 logger.warning("\(line, privacy: .public)")
             }

@@ -2,6 +2,7 @@ struct MetricsAggregator {
     private struct Callback {
         let time: Double
         let period: Double?
+        let isScrolling: Bool
     }
 
     private struct Sample {
@@ -23,26 +24,41 @@ struct MetricsAggregator {
     private var latestSevere: Sample?
     private(set) var scrollCheck: ScrollCheck?
 
-    mutating func reset() {
+    /// Clears the timing history. A finished scroll check survives when `keepingCompletedCheck`
+    /// is set, so a brief deactivation such as pulling down Control Center keeps the result.
+    mutating func reset(keepingCompletedCheck: Bool = false) {
         samples.removeAll()
         previous = nil
         latestSevere = nil
-        scrollCheck = nil
-    }
-
-    mutating func toggleScrollCheck(at time: Double) {
-        if let scrollCheck, !scrollCheck.isComplete {
-            self.scrollCheck = nil
-        } else {
-            scrollCheck = ScrollCheck(startedAt: time)
+        if !keepingCompletedCheck || scrollCheck?.isComplete != true {
+            scrollCheck = nil
         }
     }
 
-    mutating func record(at time: Double, scheduledInterval: Double) {
+    mutating func toggleScrollCheck(at time: Double, settings: ScrollCheckSettings = .standard) {
+        if let scrollCheck, !scrollCheck.isComplete {
+            self.scrollCheck = nil
+        } else {
+            scrollCheck = ScrollCheck(startedAt: time, settings: settings)
+        }
+    }
+
+    mutating func recordStall(_ stall: MainThreadStall) {
+        scrollCheck?.recordStall(stall)
+    }
+
+    mutating func noteCheckContext(conditions: ScrollCheck.Conditions, screen: String?) {
+        scrollCheck?.noteConditions(conditions)
+        scrollCheck?.noteScreen(screen)
+    }
+
+    /// Records a callback. `isScrolling` says whether it arrived during a scroll; an interval
+    /// counts as scrolling when either of its callbacks did.
+    mutating func record(at time: Double, scheduledInterval: Double, isScrolling: Bool = true) {
         guard time.isFinite else { return }
         // Treat unusable cadence as unknown rather than substituting the screen maximum.
         let period = (0.001...1.0).contains(scheduledInterval) ? scheduledInterval : nil
-        let callback = Callback(time: time, period: period)
+        let callback = Callback(time: time, period: period, isScrolling: isScrolling)
         guard let last = previous else {
             previous = callback
             return
@@ -67,13 +83,18 @@ struct MetricsAggregator {
             }
         }
 
-        let health = expectedPeriod.map { FrameHealth(achievement: $0 / interval) } ?? .green
+        // Round so that delivery jitter of under half a frame does not count as a missed frame.
+        let health = expectedPeriod.map {
+            FrameHealth(missedFrames: Int(min((interval / $0).rounded(), Double(Int32.max))) - 1)
+        } ?? .green
         let sample = Sample(
             end: time, interval: interval, startingPeriod: last.period, expectedPeriod: expectedPeriod,
             estimatedMisses: estimatedMisses, health: health
         )
         samples.append(sample)
-        scrollCheck?.recordInterval(from: last.time, to: time, expectedPeriod: expectedPeriod)
+        scrollCheck?.recordInterval(
+            from: last.time, to: time, expectedPeriod: expectedPeriod, isScrolling: last.isScrolling || isScrolling
+        )
 
         if interval + Self.boundaryTolerance >= Self.severeInterval {
             let minimumHitch = (expectedPeriod ?? 0) * 1.5

@@ -72,6 +72,11 @@ final class PerformanceLabUITests: XCTestCase {
 
         app.buttons["Stall duration, 100 ms"].tap()
         app.buttons["250 ms"].tap()
+        let repeating = app.switches["Repeat Stalls"]
+        if !repeating.isHittable { app.swipeUp() }
+        // Tap the control itself; the row's center does not flip a SwiftUI toggle.
+        repeating.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertEqual(repeating.value as? String, "1")
         XCTAssertEqual(mode.label, "Summary")
         mode.tap()
         XCTAssertEqual(mode.label, "Details")
@@ -88,7 +93,6 @@ final class PerformanceLabUITests: XCTestCase {
         XCTAssertFalse(mode.isHittable)
         XCTAssertFalse(check.isHittable)
         XCTAssertFalse(headline.exists)
-        app.buttons["Stall Once"].tap()
 
         liveFPS.tap()
         XCTAssertEqual(check.label, "Cancel check")
@@ -97,15 +101,33 @@ final class PerformanceLabUITests: XCTestCase {
         mode.tap()
         XCTAssertTrue(liveFPS.isHittable)
 
-        let uneven = NSPredicate(format: "label == %@", "Uneven scrolling")
-        XCTAssertEqual(
-            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: uneven, object: headline)], timeout: 12),
-            .completed
-        )
+        // Only scrolling counts, so the repeating stalls on an idle screen leave the countdown alone.
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertTrue(liveFPS.label.hasSuffix("10 seconds left"), liveFPS.label)
+
+        if !app.buttons["UIKit Collection"].isHittable { app.swipeDown() }
+        app.buttons["UIKit Collection"].tap()
+        let collection = app.collectionViews["CollectionContent"]
+        XCTAssertTrue(collection.waitForExistence(timeout: 3))
+        let deadline = Date().addingTimeInterval(60)
+        while !headline.exists, Date() < deadline {
+            collection.swipeUp(velocity: .fast)
+            collection.swipeDown(velocity: .fast)
+        }
+        XCTAssertEqual(headline.label, "Uneven scrolling")
         XCTAssertFalse(liveFPS.exists)
-        XCTAssertTrue(app.staticTexts["PerformanceHUD.summaryEvidence"].label.contains("Longest pause:"))
-        XCTAssertTrue(app.staticTexts["PerformanceHUD.summaryEvidence"].label.contains("ms/s"))
+        let evidence = app.staticTexts["PerformanceHUD.summaryEvidence"].label
+        XCTAssertTrue(evidence.contains("of scrolling"), evidence)
+        XCTAssertTrue(evidence.contains("Longest pause:"), evidence)
+        // The last line is the hitch figure, or callback delivery when that falls below target.
+        XCTAssertTrue(evidence.contains("ms/s") || evidence.contains("Callback delivery:"), evidence)
+        // The stalls run on the main thread, so the stall timer explains at least one pause.
+        XCTAssertNotNil(evidence.range(of: "Main-thread stalls: [1-9]", options: .regularExpression), evidence)
         XCTAssertEqual(check.label, "Run again")
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Scroll check result"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
         let copy = app.buttons["PerformanceHUD.copyResult"]
         XCTAssertEqual(copy.label, "Copy result")
         copy.tap()
@@ -116,17 +138,16 @@ final class PerformanceLabUITests: XCTestCase {
         XCTAssertEqual(headline.label, "Uneven scrolling")
     }
 
-    func testHangStackCaptureIsOptInAndClearsOnReset() {
+    func testStallStackCaptureIsOptInAndClearsOnReset() {
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.staticTexts["PerformanceHUD.callbackRate"].waitForExistence(timeout: 5))
-        let note = app.buttons["PerformanceHUD.hang"]
-        app.buttons["Stall duration, 100 ms"].tap()
-        app.buttons["500 ms"].tap()
+        let note = app.buttons["PerformanceHUD.stall"]
+        // The default 100 ms stall: scroll-sized, and past the 75 ms capture threshold.
         app.buttons["Stall Once"].tap()
         XCTAssertFalse(note.waitForExistence(timeout: 1))
 
-        let capture = app.switches["Capture Hang Stacks"]
+        let capture = app.switches["Capture Stall Stacks"]
         if !capture.isHittable { app.swipeUp() }
         // Tap the control itself; the row's center does not flip a SwiftUI toggle.
         capture.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
@@ -179,5 +200,85 @@ final class PerformanceLabUITests: XCTestCase {
         XCTAssertFalse(rate.exists)
         app.buttons["Show HUD"].tap()
         XCTAssertTrue(rate.waitForExistence(timeout: 3))
+    }
+}
+
+/// Compares the HUD's late ms/s with Apple's hitch time ratio for the same scrolling. It records
+/// both in an attachment rather than asserting a ratio, since the HUD measures callback delivery
+/// and Apple measures presented frames.
+@MainActor
+final class HitchCalibrationUITests: XCTestCase {
+    func testRecordsHUDLatenessNextToXCTHitchMetric() throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("XCTHitchMetric needs iOS 26") }
+        let app = XCUIApplication()
+        app.launch()
+        let mode = app.buttons["PerformanceHUD.mode"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 5))
+        let repeating = app.switches["Repeat Stalls"]
+        if !repeating.isHittable { app.swipeUp() }
+        repeating.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertEqual(repeating.value as? String, "1")
+        mode.tap()
+        if !app.buttons["UIKit Collection"].isHittable { app.swipeDown() }
+        app.buttons["UIKit Collection"].tap()
+        let collection = app.collectionViews["CollectionContent"]
+        XCTAssertTrue(collection.waitForExistence(timeout: 3))
+
+        let check = app.buttons["PerformanceHUD.scrollCheck"]
+        let headline = app.staticTexts["PerformanceHUD.summaryHeadline"]
+        let evidence = app.staticTexts["PerformanceHUD.summaryEvidence"]
+        var hudFigures: [Double] = []
+        RecordingHitchMetric.measurements.removeAll()
+        let options = XCTMeasureOptions()
+        options.iterationCount = 1
+        options.invocationOptions = [.manuallyStart, .manuallyStop]
+        measure(metrics: [RecordingHitchMetric(application: app)], options: options) {
+            XCTAssertTrue(check.waitForExistence(timeout: 5))
+            check.tap()
+            startMeasuring()
+            let deadline = Date().addingTimeInterval(60)
+            while !headline.exists, Date() < deadline {
+                collection.swipeUp(velocity: .fast)
+                collection.swipeDown(velocity: .fast)
+            }
+            stopMeasuring()
+            if let match = evidence.label.firstMatch(of: /Hitch: (\d+) ms\/s/), let value = Double(match.1) {
+                hudFigures.append(value)
+            }
+        }
+
+        let apple = RecordingHitchMetric.measurements
+        var lines = ["HUD late ms/s per run: \(hudFigures)"]
+        for (name, values) in apple.sorted(by: { $0.key < $1.key }) {
+            lines.append("\(name) per run: \(values)")
+        }
+        let attachment = XCTAttachment(string: lines.joined(separator: "\n"))
+        attachment.name = "Hitch calibration"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        print(lines.joined(separator: "\n"))
+        XCTAssertFalse(hudFigures.isEmpty, "The HUD reported no hitch figure: \(evidence.label)")
+        // A 100 ms stall about every 1.1 seconds of scrolling is roughly 90 late ms/s, plus whatever
+        // the synthesized swipes add.
+        for figure in hudFigures {
+            XCTAssertTrue((60...180).contains(figure), "HUD read \(figure) ms/s for ~90 ms/s of injected stalls")
+        }
+        if apple.isEmpty { throw XCTSkip("XCTHitchMetric reported nothing on this destination") }
+    }
+}
+
+@available(iOS 26.0, *)
+private final class RecordingHitchMetric: XCTHitchMetric {
+    nonisolated(unsafe) static var measurements: [String: [Double]] = [:]
+
+    override func reportMeasurements(
+        from start: XCTPerformanceMeasurementTimestamp, to end: XCTPerformanceMeasurementTimestamp
+    ) throws -> [XCTPerformanceMeasurement] {
+        let measurements = try super.reportMeasurements(from: start, to: end)
+        for measurement in measurements {
+            Self.measurements["\(measurement.displayName) (\(measurement.unitSymbol))", default: []]
+                .append(measurement.doubleValue)
+        }
+        return measurements
     }
 }

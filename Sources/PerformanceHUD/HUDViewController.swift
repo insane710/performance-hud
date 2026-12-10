@@ -7,7 +7,7 @@ final class HUDViewController: UIViewController {
         case details, summary
     }
 
-    private struct Hang {
+    private struct Stall {
         let milliseconds: Int
         let stack: [UInt]
     }
@@ -24,7 +24,7 @@ final class HUDViewController: UIViewController {
     private let history = HUDViewController.label(size: 11, weight: .semibold)
     private let graph = FrameTimingGraph()
     private let graphSpan = HUDViewController.label(size: 9)
-    private let hangButton = UIButton(type: .system)
+    private let stallButton = UIButton(type: .system)
     private let toggle = UIButton(type: .system)
     private let modeButton = UIButton(type: .system)
     private let liveFPS = UIButton(type: .custom)
@@ -35,6 +35,7 @@ final class HUDViewController: UIViewController {
     private let progress = CAShapeLayer()
     private let summaryHeadline = HUDViewController.label(size: 17, weight: .semibold)
     private let summaryEvidence = HUDViewController.label(size: 13)
+    private let summaryWarning = HUDViewController.label(size: 12, weight: .semibold)
     private let checkButton = UIButton(type: .system)
     private let copyButton = UIButton(type: .system)
     private var position = CGPoint(x: 1, y: 0)
@@ -42,13 +43,19 @@ final class HUDViewController: UIViewController {
     private var mode: Mode = .details
     private var isCheckRunning = false
     private var showsCheckControls = false
-    private var hang: Hang?
+    private var stall: Stall?
     private var resultText: String?
+    /// The finished check behind `resultText`. Its pause details are symbolicated only on copy.
+    private var resultCheck: ScrollCheck?
 
     private var showsLiveFPS: Bool {
         mode == .summary && isCheckRunning && !showsCheckControls
     }
 
+    /// Seconds of scrolling the next check collects, for the idle prompt.
+    var plannedCheckDuration = ScrollCheckSettings.standard.clampedDuration {
+        didSet { if isViewLoaded, mode == .summary { layoutPanel() } }
+    }
     var onGraphVisibilityChange: ((Bool) -> Void)?
     var onScrollCheckAction: (() -> Void)?
 
@@ -63,8 +70,10 @@ final class HUDViewController: UIViewController {
         panel.addSubview(details)
         panel.addSubview(summary)
         for child in [rate, rateCaption, modeButton, toggle, liveFPS] { header.addSubview(child) }
-        for child in [history, graph, graphSpan, hangButton] { details.addSubview(child) }
-        for child in [summaryHeadline, summaryEvidence, checkButton, copyButton] { summary.addSubview(child) }
+        for child in [history, graph, graphSpan, stallButton] { details.addSubview(child) }
+        for child in [summaryHeadline, summaryEvidence, summaryWarning, checkButton, copyButton] {
+            summary.addSubview(child)
+        }
 
         rateCaption.textColor = Self.secondaryColor
         rateCaption.accessibilityIdentifier = "PerformanceHUD.cadence"
@@ -73,13 +82,13 @@ final class HUDViewController: UIViewController {
         graphSpan.textColor = Self.secondaryColor
         graphSpan.textAlignment = .right
         graphSpan.isAccessibilityElement = false
-        hangButton.accessibilityIdentifier = "PerformanceHUD.hang"
-        hangButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-        hangButton.tintColor = FrameHealth.orange.color
-        hangButton.backgroundColor = UIColor(white: 0.17, alpha: 1)
-        hangButton.layer.cornerRadius = 7
-        hangButton.isHidden = true
-        hangButton.addTarget(self, action: #selector(copyHang), for: .touchUpInside)
+        stallButton.accessibilityIdentifier = "PerformanceHUD.stall"
+        stallButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        stallButton.tintColor = FrameHealth.orange.color
+        stallButton.backgroundColor = UIColor(white: 0.17, alpha: 1)
+        stallButton.layer.cornerRadius = 7
+        stallButton.isHidden = true
+        stallButton.addTarget(self, action: #selector(copyStall), for: .touchUpInside)
         toggle.tintColor = .white
         toggle.accessibilityIdentifier = "PerformanceHUD.toggle"
         toggle.addTarget(self, action: #selector(toggleCollapsed), for: .touchUpInside)
@@ -92,8 +101,11 @@ final class HUDViewController: UIViewController {
         summaryHeadline.accessibilityIdentifier = "PerformanceHUD.summaryHeadline"
         summaryHeadline.accessibilityTraits.insert(.header)
         summaryEvidence.accessibilityIdentifier = "PerformanceHUD.summaryEvidence"
-        summaryEvidence.numberOfLines = 3
+        summaryEvidence.numberOfLines = 4
         summaryEvidence.textColor = UIColor(white: 0.82, alpha: 1)
+        summaryWarning.accessibilityIdentifier = "PerformanceHUD.summaryWarning"
+        summaryWarning.textColor = FrameHealth.orange.color
+        summaryWarning.isHidden = true
         checkButton.accessibilityIdentifier = "PerformanceHUD.scrollCheck"
         checkButton.addTarget(self, action: #selector(scrollCheckTapped), for: .touchUpInside)
         copyButton.accessibilityIdentifier = "PerformanceHUD.copyResult"
@@ -128,6 +140,7 @@ final class HUDViewController: UIViewController {
         if isCheckRunning && !checkWasRunning {
             // Forget the last result so an identical one does not inherit "Copied".
             resultText = nil
+            resultCheck = nil
             copyButton.isHidden = true
             setTitle(copyButton, "Copy result")
         }
@@ -139,7 +152,7 @@ final class HUDViewController: UIViewController {
         let observed = metrics.observedCallbackRate.map { String(format: "%.0f", $0) } ?? "–"
         let rateColor = metrics.health?.color ?? .white
         if showsLiveFPS, let scrollCheck {
-            updateLiveFPS(observed, color: rateColor, elapsed: scrollCheck.elapsed)
+            updateLiveFPS(observed, color: rateColor, check: scrollCheck)
             return
         }
         if mode == .summary {
@@ -177,19 +190,20 @@ final class HUDViewController: UIViewController {
         rateCaption.accessibilityLabel = "Scheduled \(scheduled) hertz\(screen)"
     }
 
-    /// Keeps the latest hang available to copy from Details until it is replaced or cleared.
-    func showHang(milliseconds: Int, stack: [UInt]) {
+    /// Keeps the latest stall available to copy from Details until it is replaced or cleared.
+    func showStall(milliseconds: Int, stack: [UInt]) {
         loadViewIfNeeded()
-        hang = Hang(milliseconds: milliseconds, stack: stack)
-        setTitle(hangButton, stack.isEmpty ? "Last hang  ·  No stack" : "Last hang  ·  Copy stack")
-        hangButton.isEnabled = !stack.isEmpty
-        hangButton.isHidden = false
+        stall = Stall(milliseconds: milliseconds, stack: stack)
+        let title = "Stall \(milliseconds) ms  ·  \(stack.isEmpty ? "No stack" : "Copy stack")"
+        setTitle(stallButton, title)
+        stallButton.isEnabled = !stack.isEmpty
+        stallButton.isHidden = false
         layoutPanel()
     }
 
-    func clearHang() {
-        hang = nil
-        hangButton.isHidden = true
+    func clearStall() {
+        stall = nil
+        stallButton.isHidden = true
         if isViewLoaded { layoutPanel() }
     }
 
@@ -223,17 +237,17 @@ final class HUDViewController: UIViewController {
         liveFPS.addTarget(self, action: #selector(revealCheckControls), for: .touchUpInside)
     }
 
-    private func updateLiveFPS(_ observed: String, color: UIColor, elapsed: Double) {
+    private func updateLiveFPS(_ observed: String, color: UIColor, check: ScrollCheck) {
         set(liveFPSLabel, observed)
         if liveFPSLabel.textColor != color { liveFPSLabel.textColor = color }
-        let remaining = Int(ceil(ScrollCheck.duration - elapsed))
+        let remaining = Int(ceil(check.duration - check.elapsed))
         set(liveRemaining, "\(remaining) s left")
         liveFPS.accessibilityValue = observed
         liveFPS.accessibilityLabel = "Callback FPS, scroll check running, \(Self.seconds(remaining)) left"
         // Step the ring with each snapshot; an animation would add rendering work to the measurement.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        progress.strokeEnd = CGFloat(elapsed / ScrollCheck.duration)
+        progress.strokeEnd = CGFloat(check.elapsed / check.duration)
         CATransaction.commit()
     }
 
@@ -243,6 +257,8 @@ final class HUDViewController: UIViewController {
         let action: String
         var headlineColor: UIColor = .white
         var result: String?
+        var resultCheck: ScrollCheck?
+        var warning: String?
 
         if let check, let observation = check.observation {
             switch observation {
@@ -259,38 +275,56 @@ final class HUDViewController: UIViewController {
                 headline = "Too little data"
             }
             if observation == .insufficientData {
-                evidence = "Too few timing samples. Keep scrolling during the check."
+                evidence = String(
+                    format: "Scrolled for %.0f of %.0f seconds before the check ran out of time. Keep scrolling during the check.",
+                    check.elapsed, check.duration
+                )
             } else {
                 let pauses = check.pauseCount == 1 ? "1 pause" : "\(check.pauseCount) pauses"
+                let reports = check.pauseCount > 0 ? check.pauseReports : []
+                let explained = reports.filter { $0.stall != nil }.count
+                let stalls = reports.isEmpty ? "" : "\nMain-thread stalls: \(explained) of \(reports.count)"
                 let longest = check.pauseCount > 0
                     ? String(format: "\nLongest pause: %.2f seconds", check.longestPause) : ""
                 let delivery = check.lowCallbackAchievement
                     .map { String(format: "\nCallback delivery: %.0f%% of target", $0 * 100) }
                 let late = check.lateMillisecondsPerSecond
                     .map { String(format: "\nHitch: %.0f ms/s", $0) } ?? ""
-                evidence = "\(pauses) in 10 seconds\(longest)\(delivery ?? late)"
+                let span = String(format: "%.0f seconds", check.elapsed)
+                let measured = check.settings.countsOnlyScrolling ? "\(span) of scrolling" : span
+                evidence = "\(pauses) in \(measured)\(stalls)\(longest)\(delivery ?? late)"
             }
+            let warnings = check.conditions.warnings
+            warning = warnings.isEmpty ? nil : warnings.joined(separator: " · ")
             result = """
             PerformanceHUD scroll check: \(headline)
-            \(evidence)
-            From main-thread callback timing, not rendered frames.
+            \(evidence)\(warning.map { "\nConditions: \($0)" } ?? "")
             """
+            resultCheck = check
             action = "Run again"
         } else if let check {
             headline = "Checking scroll"
-            let remaining = Int(ceil(ScrollCheck.duration - check.elapsed))
-            evidence = "Keep scrolling. \(Self.seconds(remaining)) left."
+            let remaining = Int(ceil(check.duration - check.elapsed))
+            evidence = check.settings.countsOnlyScrolling
+                ? "Keep scrolling. \(Self.seconds(remaining)) of scrolling left."
+                : "Keep scrolling. \(Self.seconds(remaining)) left."
             action = "Cancel check"
         } else {
             headline = "Check scroll performance"
-            evidence = "Scroll the affected screen for 10 seconds."
+            evidence = "Scroll the affected screen for \(Self.seconds(Int(plannedCheckDuration.rounded())))."
             action = "Start check"
         }
 
         if resultText != result {
             resultText = result
+            self.resultCheck = resultCheck
             setTitle(copyButton, "Copy result")
             copyButton.isHidden = result == nil
+            layoutPanel()
+        }
+        if summaryWarning.text != warning || summaryWarning.isHidden != (warning == nil) {
+            summaryWarning.text = warning
+            summaryWarning.isHidden = warning == nil
             layoutPanel()
         }
         set(rate, isCollapsed ? headline : "Scroll check")
@@ -340,8 +374,9 @@ final class HUDViewController: UIViewController {
         let showsLiveFPS = self.showsLiveFPS
         let regularWidth: CGFloat = isCollapsed ? 184 : 256
         let width = min(showsLiveFPS ? Self.liveDiameter : regularWidth, available.width)
-        let detailsHeight: CGFloat = hang == nil ? 70 : 106
-        let expandedHeight: CGFloat = mode == .summary ? 184 : 44 + detailsHeight
+        let detailsHeight: CGFloat = stall == nil ? 70 : 106
+        let warningHeight: CGFloat = summaryWarning.isHidden ? 0 : 16
+        let expandedHeight: CGFloat = mode == .summary ? 200 + warningHeight : 44 + detailsHeight
         let regularHeight: CGFloat = isCollapsed ? 44 : expandedHeight
         let height = showsLiveFPS ? Self.liveDiameter : regularHeight
         let x = available.minX + position.x * max(0, available.width - width)
@@ -367,13 +402,14 @@ final class HUDViewController: UIViewController {
         history.frame = CGRect(x: 10, y: 0, width: contentWidth, height: 16)
         graph.frame = CGRect(x: 10, y: 20, width: contentWidth, height: 42)
         graphSpan.frame = CGRect(x: 10, y: 21, width: max(0, contentWidth - 3), height: 11)
-        hangButton.frame = CGRect(x: 10, y: 68, width: contentWidth, height: 30)
-        summary.frame = CGRect(x: 0, y: 44, width: width, height: 140)
+        stallButton.frame = CGRect(x: 10, y: 68, width: contentWidth, height: 30)
+        summary.frame = CGRect(x: 0, y: 44, width: width, height: 156 + warningHeight)
         summaryHeadline.frame = CGRect(x: 10, y: 0, width: contentWidth, height: 24)
-        summaryEvidence.frame = CGRect(x: 10, y: 29, width: contentWidth, height: 50)
+        summaryEvidence.frame = CGRect(x: 10, y: 29, width: contentWidth, height: 66)
+        summaryWarning.frame = CGRect(x: 10, y: 97, width: contentWidth, height: 14)
         let checkWidth = resultText == nil ? contentWidth : max(0, (contentWidth - 8) / 2)
-        checkButton.frame = CGRect(x: 10, y: 86, width: checkWidth, height: 44)
-        copyButton.frame = CGRect(x: 18 + checkWidth, y: 86, width: checkWidth, height: 44)
+        checkButton.frame = CGRect(x: 10, y: 102 + warningHeight, width: checkWidth, height: 44)
+        copyButton.frame = CGRect(x: 18 + checkWidth, y: 102 + warningHeight, width: checkWidth, height: 44)
     }
 
     @objc private func drag(_ gesture: UIPanGestureRecognizer) {
@@ -419,18 +455,23 @@ final class HUDViewController: UIViewController {
 
     @objc private func copyResult() {
         guard let resultText else { return }
-        UIPasteboard.general.string = resultText
+        UIPasteboard.general.string = resultCheck.map {
+            ScrollCheckReport.text(summary: resultText, check: $0, appPath: Bundle.main.bundlePath)
+        } ?? resultText
         setTitle(copyButton, "Copied")
     }
 
-    @objc private func copyHang() {
-        guard let hang else { return }
+    @objc private func copyStall() {
+        guard let stall else { return }
+        let frames = ThreadBacktrace.symbolicate(stall.stack)
         UIPasteboard.general.string = """
-        PerformanceHUD hang: main thread unresponsive for at least \(hang.milliseconds) ms
+        PerformanceHUD stall: main thread busy for \(stall.milliseconds) ms
         Demangle Swift names with: xcrun swift-demangle
-        \(ThreadBacktrace.describe(hang.stack).joined(separator: "\n"))
+        \(frames.map(\.line).joined(separator: "\n"))
+        Images (symbolicate with atos -o <dSYM> -arch arm64 -l <load> <address>):
+        \(ThreadBacktrace.imageLines(for: frames).joined(separator: "\n"))
         """
-        setTitle(hangButton, "Last hang  ·  Copied")
+        setTitle(stallButton, "Stall \(stall.milliseconds) ms  ·  Copied")
     }
 
     private func presentationDidChange() {
