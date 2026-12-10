@@ -10,6 +10,17 @@ enum FrameHealth: Int, Sendable, Comparable {
         }
     }
 
+    /// Grades one callback interval by the refresh opportunities it skipped, the way frame hitches
+    /// are graded: one missed frame is yellow, two orange, three or more red.
+    init(missedFrames: Int) {
+        switch missedFrames {
+        case ...0: self = .green
+        case 1: self = .yellow
+        case 2: self = .orange
+        default: self = .red
+        }
+    }
+
     static func < (lhs: Self, rhs: Self) -> Bool {
         lhs.rawValue < rhs.rawValue
     }

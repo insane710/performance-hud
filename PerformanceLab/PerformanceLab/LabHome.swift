@@ -7,8 +7,8 @@ final class LabControls: ObservableObject {
     @Published var stallMilliseconds = 100
     @Published private(set) var hudVisible = false
     @Published private(set) var isRepeating = false
-    @Published var capturesHangStacks = false {
-        didSet { PerformanceHUD.shared.capturesHangStacks = capturesHangStacks }
+    @Published var capturesStallStacks = false {
+        didSet { PerformanceHUD.shared.capturesStallStacks = capturesStallStacks }
     }
 
     private weak var scene: UIWindowScene?
@@ -99,7 +99,7 @@ struct LabHome: View {
                 }
                 Button("Reset Metrics") { controls.resetHUD() }
                     .disabled(!controls.hudVisible)
-                Toggle("Capture Hang Stacks", isOn: $controls.capturesHangStacks)
+                Toggle("Capture Stall Stacks", isOn: $controls.capturesStallStacks)
             }
         }
     }

@@ -24,6 +24,8 @@
 // SOFTWARE.
 
 import Darwin
+import Foundation
+import MachO
 
 /// Reads the call stack of another thread in this process. Supported on arm64.
 enum ThreadBacktrace {
@@ -53,21 +55,81 @@ enum ThreadBacktrace {
         return (Array(UnsafeBufferPointer(start: frames, count: count)), suspendedAt)
     }
 
-    /// One line per frame. Swift names stay mangled; pipe them through `xcrun swift-demangle`.
-    static func describe(_ addresses: [UInt]) -> [String] {
+    /// One symbolicated stack frame.
+    struct Frame: Equatable, Sendable {
+        let index: Int
+        let address: UInt
+        /// Full path of the image containing the frame, if it could be found.
+        let imagePath: String?
+        /// Where the image is loaded, for `atos -l`.
+        let imageBase: UInt
+        let imageOffset: UInt
+        /// The nearest symbol. Swift names stay mangled.
+        let symbol: String?
+
+        var line: String {
+            guard let imagePath else { return "#\(index) 0x\(String(address, radix: 16))" }
+            let image = imagePath.split(separator: "/").last.map(String.init) ?? "?"
+            return "#\(index) \(image)+0x\(String(imageOffset, radix: 16)) \(symbol ?? "?")"
+        }
+    }
+
+    /// Looks up each address. `dladdr` can be slow, so prefer calling this off the main thread.
+    static func symbolicate(_ addresses: [UInt]) -> [Frame] {
         addresses.enumerated().map { index, address in
             // A return address points after the call, so look one byte back.
             let lookup = index == 0 ? address : address &- 1
             var info = Dl_info()
             guard let pointer = UnsafeRawPointer(bitPattern: lookup), dladdr(pointer, &info) != 0,
                   let path = info.dli_fname, let base = info.dli_fbase else {
-                return "#\(index) 0x\(String(address, radix: 16))"
+                return Frame(index: index, address: address, imagePath: nil, imageBase: 0, imageOffset: 0, symbol: nil)
             }
-            let image = String(cString: path).split(separator: "/").last.map(String.init) ?? "?"
-            let imageOffset = String(lookup &- UInt(bitPattern: base), radix: 16)
-            let symbol = info.dli_sname.map { String(cString: $0) } ?? "?"
-            return "#\(index) \(image)+0x\(imageOffset) \(symbol)"
+            return Frame(
+                index: index, address: address, imagePath: String(cString: path), imageBase: UInt(bitPattern: base),
+                imageOffset: lookup &- UInt(bitPattern: base), symbol: info.dli_sname.map { String(cString: $0) }
+            )
         }
+    }
+
+    /// One line per frame. Swift names stay mangled; pipe them through `xcrun swift-demangle`.
+    static func describe(_ addresses: [UInt]) -> [String] {
+        symbolicate(addresses).map(\.line)
+    }
+
+    /// One line per image in `frames`, with its UUID and load address, so the frames can be
+    /// matched to a dSYM and symbolicated with `atos -l`.
+    static func imageLines(for frames: [Frame]) -> [String] {
+        var seen = Set<UInt>()
+        return frames.compactMap { frame in
+            guard let path = frame.imagePath, seen.insert(frame.imageBase).inserted else { return nil }
+            let name = path.split(separator: "/").last.map(String.init) ?? path
+            let uuid = imageUUID(at: frame.imageBase) ?? "unknown UUID"
+            return "\(name) \(uuid) load 0x\(String(frame.imageBase, radix: 16))"
+        }
+    }
+
+    /// Reads `LC_UUID` from the Mach-O header loaded at `base`.
+    static func imageUUID(at base: UInt) -> String? {
+        guard let header = UnsafeRawPointer(bitPattern: base),
+              header.loadUnaligned(as: mach_header_64.self).magic == MH_MAGIC_64 else { return nil }
+        let commandCount = header.loadUnaligned(as: mach_header_64.self).ncmds
+        var command = header + MemoryLayout<mach_header_64>.size
+        for _ in 0..<commandCount {
+            let load = command.loadUnaligned(as: load_command.self)
+            if load.cmd == LC_UUID {
+                return UUID(uuid: command.loadUnaligned(as: uuid_command.self).uuid).uuidString
+            }
+            guard load.cmdsize > 0 else { return nil }
+            command += Int(load.cmdsize)
+        }
+        return nil
+    }
+
+    /// The innermost frame whose image lives inside the app bundle at `appPath`: the app's own
+    /// code nearest to where the main thread was stuck, rather than the system code it called.
+    static func firstAppFrame(in frames: [Frame], appPath: String) -> Frame? {
+        let directory = appPath.hasSuffix("/") ? appPath : appPath + "/"
+        return frames.first { $0.imagePath?.hasPrefix(directory) == true }
     }
 
     private static func walk(

@@ -32,3 +32,5 @@ struct RingBuffer<Element> {
         count = 0
     }
 }
+
+extension RingBuffer: Sendable where Element: Sendable {}

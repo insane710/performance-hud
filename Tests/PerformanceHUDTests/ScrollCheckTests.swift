@@ -3,11 +3,15 @@ import XCTest
 
 final class ScrollCheckTests: XCTestCase {
     func testClassifiesRepeatedPausesOrOneLongPauseAsUneven() {
+        // Callbacks are contiguous, so on-time intervals fill the time between pauses.
         var repeated = ScrollCheck(startedAt: 0)
+        var time = 0.0
         for second in 1...3 {
-            let start = Double(second)
-            repeated.recordInterval(from: start, to: start + 1.0 / 30, expectedPeriod: 1.0 / 60)
+            fill(&repeated, from: time, to: Double(second))
+            repeated.recordInterval(from: Double(second), to: Double(second) + 1.0 / 30, expectedPeriod: 1.0 / 60)
+            time = Double(second) + 1.0 / 30
         }
+        fill(&repeated, from: time, to: 9.99)
         XCTAssertNil(repeated.observation)
         repeated.recordInterval(from: 9.99, to: 10.01, expectedPeriod: 1.0 / 60)
         XCTAssertEqual(repeated.observation, .uneven)
@@ -15,7 +19,9 @@ final class ScrollCheckTests: XCTestCase {
         XCTAssertEqual(repeated.longestPause, 1.0 / 30, accuracy: 0.000_001)
 
         var long = ScrollCheck(startedAt: 0)
+        fill(&long, from: 0, to: 2)
         long.recordInterval(from: 2, to: 2.15, expectedPeriod: 1.0 / 60)
+        fill(&long, from: 2.15, to: 9.99)
         long.recordInterval(from: 9.99, to: 10.01, expectedPeriod: 1.0 / 60)
         XCTAssertEqual(long.observation, .uneven)
         XCTAssertEqual(long.pauseCount, 1)
@@ -87,7 +93,7 @@ final class ScrollCheckTests: XCTestCase {
         _ = session.record(at: 0, scheduledInterval: scheduledPeriod)
         session.toggleScrollCheck(at: 0)
 
-        let lastFrame = Int(ceil(ScrollCheck.duration / callbackInterval))
+        let lastFrame = Int(ceil(ScrollCheckSettings.standard.duration / callbackInterval))
         for frame in 1...lastFrame {
             _ = session.record(at: Double(frame) * callbackInterval, scheduledInterval: scheduledPeriod)
         }
@@ -114,6 +120,62 @@ final class ScrollCheckTests: XCTestCase {
             XCTAssertEqual(check.pauseCount, 0)
             XCTAssertEqual(check.observation, expected, "\(lateGaps) late gaps")
         }
+    }
+
+    func testMatchesEachPauseToTheStallCoveringIt() throws {
+        let period = 1.0 / 60
+        var check = ScrollCheck(startedAt: 0)
+        // Three pauses: one behind a 240 ms stall, one with only a short overlap, one with none.
+        fill(&check, from: 0, to: 2, period: period)
+        check.recordInterval(from: 2, to: 2.25, expectedPeriod: period)
+        fill(&check, from: 2.25, to: 5, period: period)
+        check.recordInterval(from: 5, to: 5.1, expectedPeriod: period)
+        fill(&check, from: 5.1, to: 7, period: period)
+        check.recordInterval(from: 7, to: 7.05, expectedPeriod: period)
+        let longStall = MainThreadStall(start: 2.005, end: 2.245, stack: [7])
+        check.recordStall(MainThreadStall(start: 2.1, end: 2.13, stack: []))
+        check.recordStall(longStall)
+        check.recordStall(MainThreadStall(start: 5.07, end: 5.1, stack: []))
+
+        // A stall can arrive after the check ends and still be matched.
+        fill(&check, from: 7.05, to: 10, period: period)
+        XCTAssertTrue(check.isComplete)
+        check.recordStall(MainThreadStall(start: 7.001, end: 7.049, stack: [9]))
+
+        let reports = check.pauseReports
+        XCTAssertEqual(reports.count, 3)
+        XCTAssertEqual(reports[0].pause.duration, 0.25, accuracy: 0.000_001)
+        XCTAssertEqual(reports[0].offset, 2, accuracy: 0.000_001)
+        XCTAssertEqual(reports[0].stall, longStall)
+        XCTAssertEqual(reports[1].pause.duration, 0.1, accuracy: 0.000_001)
+        XCTAssertNil(reports[1].stall, "30 ms of a 100 ms pause is not enough to explain it")
+        XCTAssertEqual(reports[2].pause.duration, 0.05, accuracy: 0.000_001)
+        XCTAssertEqual(reports[2].stall?.stack, [9])
+    }
+
+    func testIgnoresStallsOutsideTheCheckAndClipsBoundaryPauses() throws {
+        var check = ScrollCheck(startedAt: 10)
+        check.recordStall(MainThreadStall(start: 9, end: 9.5, stack: []))
+        check.recordStall(MainThreadStall(start: 20.5, end: 21, stack: []))
+        // Busy from 9.8 to 10.3; the pause is clipped to 10.0 through 10.35.
+        check.recordStall(MainThreadStall(start: 9.8, end: 10.3, stack: []))
+        check.recordInterval(from: 9.7, to: 10.35, expectedPeriod: 1.0 / 60)
+
+        let report = try XCTUnwrap(check.pauseReports.first)
+        XCTAssertEqual(report.pause, .init(start: 10, end: 10.35))
+        XCTAssertEqual(report.offset, 0)
+        XCTAssertEqual(report.stall?.start, 9.8)
+    }
+
+    func testSessionPassesStallsOnlyToARunningCheck() {
+        var session = FrameSamplingSession()
+        session.start()
+        _ = session.record(at: 0, scheduledInterval: 1.0 / 60)
+        session.recordStall(MainThreadStall(start: 0.01, end: 0.2, stack: []))
+        session.toggleScrollCheck(at: 0.5)
+        session.recordStall(MainThreadStall(start: 0.6, end: 0.8, stack: []))
+        _ = session.record(at: 0.85, scheduledInterval: 1.0 / 60)
+        XCTAssertEqual(session.scrollCheck?.pauseReports.map(\.stall?.start), [0.6])
     }
 
     /// Records on-time callbacks, ending exactly at `end`.

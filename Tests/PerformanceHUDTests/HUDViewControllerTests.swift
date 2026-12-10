@@ -25,6 +25,36 @@ final class HUDViewControllerTests: XCTestCase {
         XCTAssertFalse(copy.isHidden)
     }
 
+    func testWarningLineSitsBetweenEvidenceAndButtons() throws {
+        let controller = HUDViewController()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        controller.loadViewIfNeeded()
+        try tap(try button("PerformanceHUD.mode", in: controller.view), on: controller)
+
+        var finished = ScrollCheck(startedAt: 0)
+        finished.noteConditions(.init(isLowPowerModeEnabled: true, thermalState: 2, isDebuggerAttached: false))
+        finished.recordInterval(from: 0, to: 10, expectedPeriod: nil)
+        controller.update(.empty(maximumRefreshRate: 60), scrollCheck: finished)
+        controller.view.layoutIfNeeded()
+
+        let warning = try label("PerformanceHUD.summaryWarning", in: controller.view)
+        let evidence = try label("PerformanceHUD.summaryEvidence", in: controller.view)
+        let check = try button("PerformanceHUD.scrollCheck", in: controller.view)
+        XCTAssertFalse(warning.isHidden)
+        XCTAssertEqual(warning.text, "Thermal: serious · Low Power Mode")
+        XCTAssertGreaterThanOrEqual(warning.frame.minY, evidence.frame.maxY)
+        XCTAssertGreaterThanOrEqual(check.frame.minY, warning.frame.maxY)
+        XCTAssertLessThanOrEqual(check.frame.maxY, check.superview?.bounds.height ?? 0)
+    }
+
+    private func label(_ identifier: String, in view: UIView) throws -> UILabel {
+        func find(_ view: UIView) -> UILabel? {
+            if let label = view as? UILabel, label.accessibilityIdentifier == identifier { return label }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        return try XCTUnwrap(find(view), identifier)
+    }
+
     private func button(_ identifier: String, in view: UIView) throws -> UIButton {
         func find(_ view: UIView) -> UIButton? {
             if let button = view as? UIButton, button.accessibilityIdentifier == identifier { return button }

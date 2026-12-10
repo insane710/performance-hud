@@ -19,10 +19,18 @@ final class FrameMonitor {
     private var link: CADisplayLink?
     private var sampling = FrameSamplingSession()
     private var includeGraph = true
+    private var signposts = Signposts()
     private let publish: (FrameMetrics, ScrollCheck?) -> Void
+    private let screenName: () -> String?
+    /// UIKit keeps the main run loop in this mode while a scroll view tracks a touch or decelerates.
+    private let trackingMode = CFRunLoopMode(RunLoop.Mode.tracking.rawValue as CFString)
 
-    init(scene: UIWindowScene, publish: @escaping (FrameMetrics, ScrollCheck?) -> Void) {
+    init(
+        scene: UIWindowScene, screenName: @escaping () -> String?,
+        publish: @escaping (FrameMetrics, ScrollCheck?) -> Void
+    ) {
         self.scene = scene
+        self.screenName = screenName
         self.publish = publish
         target.monitor = self
     }
@@ -44,11 +52,13 @@ final class FrameMonitor {
         link = nil
         sampledScreen = nil
         sampling.stop()
+        signposts.update(for: sampling.scrollCheck, isScrolling: false)
         publishSnapshot()
     }
 
     func reset() {
         sampling.reset()
+        signposts.update(for: sampling.scrollCheck, isScrolling: false)
         publishSnapshot()
     }
 
@@ -57,9 +67,15 @@ final class FrameMonitor {
         publishSnapshot()
     }
 
-    func toggleScrollCheck() {
-        sampling.toggleScrollCheck(at: CACurrentMediaTime())
+    func toggleScrollCheck(settings: ScrollCheckSettings) {
+        sampling.toggleScrollCheck(at: CACurrentMediaTime(), settings: settings)
+        signposts.update(for: sampling.scrollCheck, isScrolling: false)
         publishSnapshot()
+    }
+
+    /// Adds a main-thread stall to the running scroll check, if any. It shows on the next snapshot.
+    func recordStall(_ stall: MainThreadStall) {
+        sampling.recordStall(stall)
     }
 
     private func makeDisplayLink(for scene: UIWindowScene) -> CADisplayLink? {
@@ -75,7 +91,10 @@ final class FrameMonitor {
     }
 
     private func tick(_ displayLink: CADisplayLink) {
-        let arrival = CACurrentMediaTime()
+        // The link's timestamp is the refresh this callback belongs to, so lateness in running the
+        // callback does not show up as a long interval. A blocked main thread still does, because
+        // the next callback belongs to a later refresh.
+        let arrival = displayLink.timestamp > 0 ? displayLink.timestamp : CACurrentMediaTime()
         guard let scene else {
             stop()
             return
@@ -85,12 +104,19 @@ final class FrameMonitor {
             start()
             return
         }
-        if sampling.record(at: arrival, scheduledInterval: displayLink.targetTimestamp - displayLink.timestamp) {
-            publishSnapshot()
-        }
+        let isScrolling = CFRunLoopCopyCurrentMode(CFRunLoopGetMain()) == trackingMode
+        let shouldPublish = sampling.record(
+            at: arrival, scheduledInterval: displayLink.targetTimestamp - displayLink.timestamp, isScrolling: isScrolling
+        )
+        signposts.update(for: sampling.scrollCheck, isScrolling: isScrolling)
+        if shouldPublish { publishSnapshot() }
     }
 
     private func publishSnapshot() {
+        // Sample the context at most four times a second, and only while a check runs.
+        if let check = sampling.scrollCheck, !check.isComplete {
+            sampling.noteCheckContext(conditions: .current(), screen: screenName())
+        }
         publish(sampling.snapshot(
             maximumRefreshRate: scene?.screen.maximumFramesPerSecond ?? 0, includeGraph: includeGraph
         ), sampling.scrollCheck)
